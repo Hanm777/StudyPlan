@@ -1286,10 +1286,7 @@ function buildPlan(st, opts) {
       var logBusy = logs.filter(function (l) { return l.date === d; }).map(function (l) {
         return { start: l.start, end: l.start + l.minutes, title: l.title, type: l.type };
       });
-      var day = buildDay(st, d, {
-        fromMin: d === today ? nowMin : null,
-        logBusy: logBusy
-      });
+      var day = buildDay(st, d, { fromMin: null, logBusy: logBusy });
       var al = dayAlloc(d, s, day.freeMin);
       day.planAlloc = al.alloc;
       Object.keys(al.alloc).forEach(function (k) { budgets[k] += al.alloc[k]; });
@@ -1520,7 +1517,7 @@ function defaultState() {
     extras: [{ id: 'x-dyf', name: '大英翻赛（交稿）', deadline: '2026-12-15', daily: true, perDay: 50, minutes: 0 }],
     runs: [],
     meals: [],
-    dayStarts: { '2026-12-08': 990 },
+    dayStarts: {},
     penaltyDone: {},
     seedVersion: 5,
     done: {},
@@ -1629,6 +1626,7 @@ function loadState() {
       var rawObj = JSON.parse(raw);
       var st0 = normalizeState(rawObj);
       st0.seedVersion = rawObj.seedVersion || 0;
+      if (st0.dayStarts) delete st0.dayStarts['2026-12-08'];
       if (st0.seedVersion < 5) {
         if (!st0.courses || !st0.courses.length) st0.courses = E.seedCourses();
         st0.events = (st0.events || []).concat(E.seedEvents().filter(function (e) {
@@ -1714,9 +1712,14 @@ function freezeToday() {
   var d = plan && plan.byDate[t];
   if (!d) return;
   var snap = state.dayPlans[t];
+  if (snap && snap.fullDay !== true) {
+    /* 旧快照是从「当前时刻」截断生成的，没打过勾就整份重排成全天 */
+    var touched = (snap.tasks || []).some(function (x) { return x.done; });
+    if (!touched) { delete state.dayPlans[t]; snap = null; }
+  }
   if (!snap) {
     snap = {
-      date: t, wake: d.wake, windStart: d.windStart,
+      date: t, wake: d.wake, windStart: d.windStart, fullDay: true,
       tasks: (d.tasks || []).map(function (x) {
         return {
           id: t + '|' + (x.key || x.subject || x.type) + '|' + x.start, date: t,
@@ -1728,9 +1731,27 @@ function freezeToday() {
       })
     };
     state.dayPlans[t] = snap;
-    saveState();
   }
+  snap.fullDay = true;
+  if (!snap.tasks || !snap.tasks.length) {
+    snap.tasks = (d.tasks || []).map(function (x) {
+      return {
+        id: t + '|' + (x.key || x.subject || x.type) + '|' + x.start, date: t,
+        start: x.start, end: x.end, minutes: x.minutes, type: x.type,
+        key: x.key || '', title: x.title, subject: x.subject || '',
+        room: x.room || '', tip: x.tip || '', done: false,
+        unitId: x.unitId || '', parts: x.parts || null
+      };
+    });
+  }
+  snap.tasks.sort(function (a, b) { return a.start - b.start; });
   snap.tasks.forEach(function (x) { if (!x.date) x.date = t; });
+  snap.plannedStudy = snap.tasks.filter(function (x) { return x.type === 'study'; })
+    .reduce(function (a, x) { return a + x.minutes; }, 0);
+  snap.subjects = snap.tasks.filter(function (x) { return x.type === 'study'; })
+    .map(function (x) { return x.subject; })
+    .filter(function (v, i, arr) { return v && arr.indexOf(v) === i; });
+  saveState();
   plan.byDate[t] = snap;
   plan.days = plan.days.map(function (x) { return x.date === t ? snap : x; });
   var keys = Object.keys(state.dayPlans).sort();
@@ -2017,10 +2038,12 @@ function renderToday() {
   var t = todayStr();
   var day = plan.byDate[t];
   var items = todayTasks();
-  var doneMin = items.filter(function (x) { return x.done && x.type === 'study'; })
+  var studyItems = items.filter(function (x) { return x.type === 'study'; });
+  var doneMin = studyItems.filter(function (x) { return x.done; })
     .reduce(function (a, x) { return a + x.minutes; }, 0);
-  var planMin = (day ? day.plannedStudy : 0);
-  var total = doneMin + planMin;
+  var total = studyItems.reduce(function (a, x) { return a + x.minutes; }, 0);
+  if (!total && day && day.plannedStudy) total = day.plannedStudy;
+  var planMin = Math.max(0, total - doneMin);
   var pct = total ? Math.round(doneMin / total * 100) : 0;
 
   var s = E.settingsOf(state);
@@ -2062,7 +2085,6 @@ function renderToday() {
   var list = items.map(function (x) { return taskHTML(x); }).join('');
   var planLine = planMin ? '<div class="task" style="background:#f6f2ff;border-style:dashed"><div class="t-body"><div class="t-title">今天还剩 ' + planMin + ' 分钟计划</div><div class="t-meta"><span>共 ' + total + ' 分钟 · 已完成 ' + doneMin + ' 分钟</span></div></div></div>' : '';
 
-  var studyItems = items.filter(function (x) { return x.type === 'study'; });
   var doneBlocks = studyItems.filter(function (x) { return x.done; }).length;
   var totalBlocks = studyItems.length;
   var blockPct = totalBlocks ? Math.round(doneBlocks / totalBlocks * 100) : 0;
